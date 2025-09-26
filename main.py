@@ -17,9 +17,11 @@ class KoboldToLlamaCppConverter:
         corresponding llama.cpp CLI flags, with warnings for unsupported features.
     """
     
-    def __init__(self):
-        # Mapping from KoboldCpp params to llama.cpp flags
-        self.param_mapping = {
+    def __init__(self, target_server=False):
+        self.target_server = target_server
+        
+        # Common mapping from KoboldCpp params to llama.cpp flags
+        self.common_mapping = {
             'contextsize': '--ctx-size',
             'threads': '--threads',
             'gpulayers': '--n-gpu-layers',
@@ -29,16 +31,39 @@ class KoboldToLlamaCppConverter:
             'blasthreads': '--threads-batch',
             'lora': '--lora',
             'promptlimit': '--n-predict',
-            'nobostoken': None,  # Not directly supported
         }
         
-        # Parameters that are KoboldCpp-specific and have no llama.cpp equivalent
-        self.unsupported_params = {
-            'flashattention', 'quantkv', 'sdmodel', 'whispermodel',
-            'ttsmodel', 'embeddingsmodel', 'multiuser', 'websearch', 'remotetunnel',
-            'hordemodelname', 'password', 'chatcompletionsadapter', 'visionmaxres',
-            'draftmodel', 'enableguidance', 'moeexperts'
+        # Server-specific mappings (only for llama-server)
+        self.server_mapping = {
+            'port': '--port',
+            'host': '--host',
+            'password': '--api-key',
+            'multiuser': '--parallel',  # Not exact equivalent but related
+            'chatcompletionsadapter': '--chat-template',  # Different but related
         }
+        
+        # Choose appropriate mapping based on target
+        if target_server:
+            self.param_mapping = {**self.common_mapping, **self.server_mapping}
+        else:
+            self.param_mapping = self.common_mapping
+        
+        # Parameters that are KoboldCpp-specific and have no llama.cpp equivalent
+        if target_server:
+            self.unsupported_params = {
+                'flashattention', 'quantkv', 'sdmodel', 'whispermodel',
+                'ttsmodel', 'embeddingsmodel', 'websearch', 'remotetunnel',
+                'hordemodelname', 'draftmodel', 'enableguidance', 'moeexperts',
+                'visionmaxres', 'savedatafile', 'preloadstory'
+            }
+        else:
+            self.unsupported_params = {
+                'flashattention', 'quantkv', 'sdmodel', 'whispermodel',
+                'ttsmodel', 'embeddingsmodel', 'multiuser', 'websearch', 'remotetunnel',
+                'hordemodelname', 'password', 'chatcompletionsadapter', 'visionmaxres',
+                'draftmodel', 'enableguidance', 'moeexperts', 'port', 'host',
+                'savedatafile', 'preloadstory'
+            }
         
         self.warnings = []
 
@@ -171,9 +196,33 @@ class KoboldToLlamaCppConverter:
                     # Handle -1 (auto) and 0 (disabled)
                     if value != 0:
                         args.extend([llamacpp_flag, str(value)])
-                elif kobold_param == 'threads':
-                    # Only add if not default (-1)
-                    if value > 0:
+                elif kobold_param == 'multiuser':
+                    # Map to parallel processing for server
+                    if self.target_server and value > 1:
+                        args.extend([llamacpp_flag, str(value)])
+                elif kobold_param == 'chatcompletionsadapter':
+                    # Map chat adapter to chat template if it's a known template
+                    if self.target_server and value and value != 'AutoGuess':
+                        # Map some common KoboldCpp templates to llama.cpp templates
+                        template_mapping = {
+                            'gemma-2': 'gemma',
+                            'llama-3': 'llama3',
+                            'mistral': 'mistral-v1',
+                            'chatml': 'chatml'
+                        }
+                        template = template_mapping.get(value.lower(), value.lower())
+                        args.extend([llamacpp_flag, template])
+                elif kobold_param == 'password':
+                    # Map password to API key for server
+                    if self.target_server and value:
+                        args.extend([llamacpp_flag, value])
+                elif kobold_param == 'host':
+                    # Only add host if it's not empty and we're targeting server
+                    if self.target_server and value:
+                        args.extend([llamacpp_flag, value])
+                elif kobold_param == 'port':
+                    # Only add port for server and if not default
+                    if self.target_server and value != 5001:  # KoboldCpp default
                         args.extend([llamacpp_flag, str(value)])
                 elif llamacpp_flag and value:
                     # Generic handling for other parameters
