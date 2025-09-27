@@ -196,6 +196,10 @@ class KoboldToLlamaCppConverter:
                     # Handle -1 (auto) and 0 (disabled)
                     if value != 0:
                         args.extend([llamacpp_flag, str(value)])
+                elif kobold_param == 'threads':
+                    # Only add if not default (-1)
+                    if value > 0:
+                        args.extend([llamacpp_flag, str(value)])
                 elif kobold_param == 'multiuser':
                     # Map to parallel processing for server
                     if self.target_server and value > 1:
@@ -258,27 +262,43 @@ class KoboldToLlamaCppConverter:
         if config.get('quantkv', 0) > 0:
             self.add_warning('quantkv', 'KV cache quantization not available in standard llama.cpp')
             
+        # Server-specific warnings
+        if not self.target_server:
+            if config.get('port') or config.get('host'):
+                self.add_warning('server features', 'port/host only available with --target server (use llama-server)')
+            if config.get('password'):
+                self.add_warning('password', 'authentication only available with --target server (use llama-server)')
+            if config.get('multiuser', 1) > 1:
+                self.add_warning('multiuser', 'parallel processing only available with --target server (use llama-server)')
+        
         # Note about multimodal models requiring mtmd-cli
-        if config.get('mmproj'):
+        if config.get('mmproj') and not self.target_server:
             self.add_warning('mmproj', 'multimodal models may work better with mtmd-cli instead of llama-cli')
 
         return args
 
-    def format_command_line(self, args: List[str], executable: str = 'llama-cli', 
+    def format_command_line(self, args: List[str], executable: str = None, 
                            config: Optional[Dict[str, Any]] = None) -> str:
         """	Format arguments into a complete command line.
         
         Args:
             args: List of command line arguments
-            executable: Name of the llama.cpp executable
+            executable: Name of the llama.cpp executable (auto-detected if None)
             config: Original config to check for multimodal features
             
         Returns:
             Complete command line string
         """
-        # Suggest mtmd-cli for multimodal models
-        if (executable == 'llama-cli' and config and config.get('mmproj') and 
-            executable != 'mtmd-cli'):
+        # Auto-detect executable if not provided
+        if executable is None:
+            if self.target_server:
+                executable = 'llama-server'
+            else:
+                executable = 'llama-cli'
+        
+        # Suggest mtmd-cli for multimodal models when using CLI
+        if (not self.target_server and config and config.get('mmproj') and 
+            executable == 'llama-cli'):
             self.add_warning('executable', 
                            'Consider using mtmd-cli instead of llama-cli for multimodal models')
         
@@ -301,8 +321,10 @@ def main():
         description='Convert KoboldCpp configuration to llama.cpp command line arguments'
     )
     parser.add_argument('config_file', help='Path to .kcpps or .kcppt configuration file')
-    parser.add_argument('--executable', '-e', default='llama-cli', 
-                       help='llama.cpp executable name (default: llama-cli, consider mtmd-cli for multimodal)')
+    parser.add_argument('--target', '-t', choices=['cli', 'server'], default='server',
+                       help='Target llama.cpp tool: cli for llama-cli, server for llama-server (default: server)')
+    parser.add_argument('--executable', '-e', default=None, 
+                       help='llama.cpp executable name (auto-detected based on target if not specified)')
     parser.add_argument('--args-only', '-a', action='store_true',
                        help='Output only the arguments without executable name')
     parser.add_argument('--no-warnings', '-q', action='store_true',
@@ -311,7 +333,8 @@ def main():
     args = parser.parse_args()
     
     try:
-        converter = KoboldToLlamaCppConverter()
+        target_server = (args.target == 'server')
+        converter = KoboldToLlamaCppConverter(target_server=target_server)
         config = converter.load_config(args.config_file)
         llamacpp_args = converter.convert_config(config)
         
